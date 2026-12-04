@@ -238,8 +238,10 @@ def auth_headers(base_url: str, secret: str) -> dict:
     return {"x-secret": secret}
 
 
-def _call(path: str, body: dict):
-    """POST one whitelisted endpoint. Parsed JSON dict, or None on failure."""
+def _call(path: str, body: dict, arg=None):
+    """POST one whitelisted endpoint (or GET it, when `arg` is given: the
+    id2uid / uid2id converters take the number in the URL). Parsed JSON dict,
+    or None on failure."""
     try:
         if PROXY_URL:
             headers = {}
@@ -252,13 +254,20 @@ def _call(path: str, body: dict):
                 headers["Authorization"] = f"Bearer {token}"
             elif PROXY_TOKEN:
                 headers["x-client-token"] = PROXY_TOKEN
+            payload = {"path": path, "body": body}
+            if arg is not None:
+                payload["arg"] = str(arg)
             r = _session.post(f"{PROXY_URL}/v1/call", headers=headers,
-                              json={"path": path, "body": body},
-                              timeout=_TIMEOUT)
+                              json=payload, timeout=_TIMEOUT)
         elif API_URL and API_SECRET:
-            r = _session.post(f"{API_URL}{path}", json=body,
-                              headers=auth_headers(API_URL, API_SECRET),
-                              timeout=_TIMEOUT)
+            if arg is not None:
+                r = _session.get(f"{API_URL}{path}/{arg}",
+                                 headers=auth_headers(API_URL, API_SECRET),
+                                 timeout=_TIMEOUT)
+            else:
+                r = _session.post(f"{API_URL}{path}", json=body,
+                                  headers=auth_headers(API_URL, API_SECRET),
+                                  timeout=_TIMEOUT)
         else:
             LAST.update(path=path, problem="not configured")
             return None
@@ -356,6 +365,147 @@ def _radar_scores(dsol: dict) -> dict:
             "wealth": by_dim.get(5, 0)}
 
 
+def _extra_stats(info: dict, career: dict, detail: dict) -> dict:
+    """Everything else the two stat calls already return (no extra requests):
+    Peak mode, Warfare (MP) totals, Raid, recent radar, other rank scores.
+    Sections with no data are left out, so the UI shows only what exists."""
+    info, career, detail = info or {}, career or {}, detail or {}
+    sol, dsol = career.get("sol_data") or {}, detail.get("sol_data") or {}
+    mp = {**(career.get("mp_data") or {}), **(detail.get("mp_data") or {})}
+    raid = career.get("raid_data") or {}
+    out = {}
+
+    def keep(name, mapping):
+        mapping = {k: v for k, v in mapping.items() if v not in (None, "", 0, 0.0)}
+        if mapping:
+            out[name] = mapping
+
+    keep("overall", {
+        "avg_survival_seconds": _i(career.get("avg_survival_time")),
+        "max_escape_streak": _i(career.get("max_escape_streak")),
+        "gave_up": _i(sol.get("total_giveup")),
+        "missed_matches": _i(sol.get("total_miss")),
+        "rank_seasons_played": _i(sol.get("rank_max_season_no") or dsol.get("rank_max_season_no")),
+    })
+    if dsol.get("peak_attended") or _i(dsol.get("peak_score")) or _i(info.get("peak_rank_score")):
+        keep("peak", {
+            "score": _i(dsol.get("peak_score") or info.get("peak_rank_score")),
+            "score_max": _i(dsol.get("peak_score_max")),
+            "matches": _i(dsol.get("peak_settled_fight")),
+            "top3": _i(dsol.get("peak_top3_cnt")),
+            "champion": _i(dsol.get("peak_champion_cnt")),
+        })
+    fights = _i(mp.get("total_fight"))
+    if fights or _i(info.get("mp_rank_score")):
+        wins = _i(mp.get("total_win"))
+        keep("warfare", {
+            "matches": fights, "wins": wins, "win_rate": _ratio(wins, fights),
+            "kills": _i(mp.get("total_kill")), "deaths": _i(mp.get("total_killed")),
+            "kd": _ratio(_i(mp.get("total_kill")), max(_i(mp.get("total_killed")), 1)),
+            "headshot_kills": _i(mp.get("total_kill_head")),
+            "assists": _i(mp.get("total_help")), "mvp": _i(mp.get("total_mvp")),
+            "score": _i(mp.get("total_score")), "quit": _i(mp.get("total_quit")),
+            "capture_points": _i(mp.get("total_capture_point")),
+            "vehicle_kills": _i(mp.get("total_vehicle_kill")),
+            "vehicles_destroyed": _i(mp.get("total_vehicle_destroyed")),
+            "vehicle_damage": _i(mp.get("total_damage_to_vehicle")),
+            "rank_score": _i(mp.get("rank_score") or info.get("mp_rank_score")),
+            "rank_score_max": _i(mp.get("rank_score_max")),
+            "commander_score": _i(mp.get("commander_score") or info.get("mp_commander_rank_score")),
+            "hit_rate": _ratio(_i(mp.get("total_shoot_hit")), _i(mp.get("total_shoot"))),
+            "play_time_seconds": _i(mp.get("total_game_time")),
+        })
+    if _i(raid.get("total_fight")):
+        keep("raid", {
+            "runs": _i(raid.get("total_fight")), "clears": _i(raid.get("total_pass")),
+            "perfect_clears": _i(raid.get("total_pass_perfect")),
+            "hell_first_clear": _iso(raid.get("hell_mode_1st_pass")),
+            "hell_fastest_seconds": _i(raid.get("hell_mode_fastest_pass")),
+        })
+    recent = dsol.get("recent_avg_radar") or {}
+    if recent and not dsol.get("recent_not_enough"):
+        keep("recent_scores", {"combat": _i(recent.get("fight")),
+                               "survival": _i(recent.get("survive")),
+                               "coop": _i(recent.get("team")),
+                               "search": _i(recent.get("search")),
+                               "wealth": _i(recent.get("wealth"))})
+    keep("account", {
+        "platform": PLATFORMS.get(_i(info.get("plat")), ""),
+        "vip_level": _i(info.get("vip_lvl")), "svip_level": _i(info.get("svip_lvl")),
+        "monthcard_level": _i(info.get("monthcard_level")),
+        "blast_pc_score": _i(info.get("blast_rank_score_pc")),
+        "blast_mobile_score": _i(info.get("blast_rank_score_mobile")),
+        "last_login": _iso(info.get("login_time")),
+    })
+    return out
+
+
+PLATFORMS = {100: "iOS", 101: "Android", 102: "PC", 103: "Web", 104: "Linux",
+             105: "Windows", 106: "Switch", 107: "Mac", 108: "PlayStation",
+             109: "Xbox", 112: "Harmony"}
+
+
+# ------------------------------------------------- id converters, extra calls
+def to_internal_id(friendly) -> int:
+    """Friendly in-game ID ("WW UID") -> internal player id, 0 if unknown."""
+    d = _call("/id2uid", {}, arg=str(friendly).strip())
+    return _i((d or {}).get("uid"))
+
+
+def friendly_id(player_id) -> str:
+    """Internal player id -> the friendly in-game ID, "" if unknown."""
+    d = _call("/uid2id", {}, arg=str(player_id).strip())
+    return str((d or {}).get("id") or "")
+
+
+_extras_cache = {}
+
+
+def get_extras(player_id, use_cache=True) -> dict:
+    """On-demand extra details (4 requests, so only when the user asks):
+    friendly ID, account profile, live status. Never raises; always returns a
+    dict, with "error" set when nothing could be loaded."""
+    pid = _i(player_id)
+    hit = _extras_cache.get(pid)
+    if use_cache and hit and time.time() - hit[0] < _CACHE_TTL:
+        return hit[1]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_id = pool.submit(friendly_id, pid)
+        f_prof = pool.submit(_call, "/player/get/profile",
+                             {"player_id": pid, "client_flag": 0})
+        f_stat = pool.submit(_call, "/player/get/status", {"player_id": [pid]})
+        uid, prof, stat = f_id.result(), f_prof.result(), f_stat.result()
+    out = {"friendly_id": uid}
+    if prof:
+        out["profile"] = {
+            "account_level": _i(prof.get("account_level") or prof.get("level")),
+            "fishing_level": _i(prof.get("fishing_level")),
+            "blast_level": _i(prof.get("blast_level")),
+            "praised": _i(prof.get("praised_num")),
+            "platform": PLATFORMS.get(_i(prof.get("plat_id")), ""),
+            "registered": _iso(prof.get("register_time")),
+            "cross_play": bool(prof.get("can_cross_plat_play")),
+            "return_user": bool(prof.get("return_user_tag")),
+        }
+    infos = (stat or {}).get("player_info") or []
+    if infos:
+        st = infos[0]
+        mi = st.get("mode_info") or {}
+        out["status"] = {"state": _i(st.get("state")),
+                         "invisible": bool(st.get("invisible")),
+                         "in_settlement": bool(st.get("in_settlement")),
+                         "party_size": _i(st.get("member_num")),
+                         "game_mode": _i(mi.get("game_mode")),
+                         "game_rule": _i(mi.get("game_rule")),
+                         "map_id": _i(mi.get("map_id")),
+                         "fighting_seconds": _i(st.get("fighting_time"))}
+    if not (uid or prof or infos):
+        out["error"] = _MESSAGES.get(_classify_failure()) or "Couldn't load extra details."
+    else:
+        _extras_cache[pid] = (time.time(), out)
+    return out
+
+
 def build_result(info: dict, career: dict, detail: dict) -> dict:
     """Map API payloads onto the dict shape the UI already consumes.
     Every key the UI indexes is always present (0 when the API lacks it).
@@ -438,6 +588,7 @@ def build_result(info: dict, career: dict, detail: dict) -> dict:
 
     pid = _i(info.get("player_id"))
     return {
+        "extra": _extra_stats(info, career, detail),
         "name": info.get("nick_name") or "",
         "player_id": str(pid),
         "delta_force_id": "",
@@ -474,6 +625,13 @@ def _find_remote(q: str):
             else {"search_player_nick": q})
     d = _call("/player/search", body)
     players = (d or {}).get("player_info") or []
+    if not players and q.isdigit():
+        # Not an internal id: treat it as the friendly in-game ID ("WW UID")
+        # and convert it with /id2uid, then search by the internal id.
+        pid = to_internal_id(q)
+        if pid:
+            d = _call("/player/search", {"search_player_id": pid})
+            players = (d or {}).get("player_info") or []
     if not players:
         return None
     for p in players:                      # exact (case-insensitive) match wins

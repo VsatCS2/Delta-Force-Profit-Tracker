@@ -17,7 +17,7 @@ version is older than the current one - keep each line short, plain,
 and user-facing (not a commit log).
 """
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 
 def version_tuple(v: str):
@@ -33,6 +33,17 @@ def version_tuple(v: str):
 
 
 CHANGELOG = {
+    "2.2.0": [
+        "New: Leaderboard page. Browse the game's official rankings (Operations rank and Peak score, extracted value, kills, Warfare score and kills, Blast) and double-click a player to look them up",
+        "New: Market page. Check live auction prices for any item (lowest, how many are listed, average) and see its cheapest listings, or browse the Exchange's reference prices",
+        "New: Weapon Codes page. Paste a weapon share code to see the weapon and every attachment",
+        "Player Lookup: you can now search by in-game ID as well as by name",
+        "Player Lookup: more stats from the same lookup, including Peak mode, Warfare (wins, MVPs, assists, vehicle kills), Raid clears, average survival time and recent form",
+        "Player Lookup: a new Load more details button shows the in-game ID, account, fishing and Blast levels, and whether the player is in a match right now",
+    ],
+    "2.1.1": [
+        "New: an anonymous daily usage ping. While you're signed in to the game, DF Tracker tells its server once a day that one install is in use and which version it is, using a one-way scrambled ID (not your game account ID). No name, nickname or stats are sent. You can turn it off in Settings under Privacy",
+    ],
     "2.1.0": [
         "New: Door Codes page. See the private room door code for every map in one place and click a code to copy it. No login needed",
         "New: Reds page. See every red item you have collected, how many of each, and what they are worth, with names and pictures. You can search it and sort by value, count or name",

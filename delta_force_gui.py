@@ -57,6 +57,8 @@ from delta_force_widgets import (
 )
 import delta_force_themes as themes_mod
 import delta_force_accounts as accounts_mod
+import delta_force_ping as _ping_mod
+from delta_force_gui_gamedata import GameDataMixin
 THEMES, DEFAULT_THEME = themes_mod.THEMES, themes_mod.DEFAULT_THEME
 
 try:
@@ -79,12 +81,14 @@ AVATAR_DIR.mkdir(exist_ok=True)
 # each one (admin page -> Features); a page here shows a "locked" panel when
 # the signed-in account, or a signed-out visitor, can't use its feature.
 TAB_FEATURES = {"lookup": "player_lookup", "alerts": "price_alerts",
-                "community": "community"}
+                "community": "community", "leaderboard": "player_lookup",
+                "market": "player_lookup", "weapons": "player_lookup"}
 PAGE_TITLES = {"lookup": "Player Lookup", "alerts": "Price Alerts",
-               "community": "Community"}
+               "community": "Community", "leaderboard": "Leaderboard",
+               "market": "Market", "weapons": "Weapon Codes"}
 
 
-class TrackerApp:
+class TrackerApp(GameDataMixin):
     # (key, label, icon_key) — icon_key is drawn by delta_force_widgets's
     # _draw_nav_icon, not rendered as a font glyph. See that module's
     # docstring for why.
@@ -99,6 +103,9 @@ class TrackerApp:
         ("fishing",   "Fishing",   "fishing"),
         ("community", "Community", "community"),
         ("lookup",    "Player Lookup", "lookup"),
+        ("leaderboard", "Leaderboard", "community"),
+        ("market",    "Market",    "reds"),
+        ("weapons",   "Weapon Codes", "doorcode"),
         ("alerts",    "Price Alerts", "notifications"),
         ("settings",  "Settings",  "settings"),
     ]
@@ -529,6 +536,9 @@ class TrackerApp:
         self._build_fishing_section()
         self._build_community_section()
         self._build_lookup_section()
+        self._build_leaderboard_section()
+        self._build_market_section()
+        self._build_weapons_section()
         self._build_alerts_section()
         self._build_settings_section()
         self._show_section(self.active_section)
@@ -2459,8 +2469,8 @@ class TrackerApp:
 
         self._section_heading(
             frame, "Player Lookup",
-            "Look up any player's combat stats and stash value by name. "
-            "Works for teammates, opponents, or yourself.")
+            "Look up any player's combat stats and stash value by name or "
+            "in-game ID. Works for teammates, opponents, or yourself.")
 
         scroll_holder = tk.Frame(frame, bg=c["BG_TOP"])
         scroll_holder.pack(fill="both", expand=True)
@@ -2508,7 +2518,7 @@ class TrackerApp:
         # for something that only re-renders on an explicit search. ----
         self.lookup_results_card = Card(inner, c, padding=(22, 18), radius=14)
         self.lookup_results_card.pack(fill="x", padx=(0, 6))
-        self._render_lookup_empty("Search a name above to see their stats.")
+        self._render_lookup_empty("Search a name or in-game ID above to see their stats.")
 
     def _render_lookup_empty(self, message: str, is_error: bool = False):
         c = self.colors
@@ -2805,6 +2815,8 @@ class TrackerApp:
                      fg=c["FG_MUTED"], font=("Segoe UI", 9), anchor="w",
                      justify="left", wraplength=700).pack(fill="x", pady=(0, 10))
         has_data = self._build_thirdparty_stats_body(body, result)
+        if has_data:
+            self._build_lookup_extras(body, result)
         if not has_data:
             tk.Label(body, text=result.get("_no_stats_note") or
                                 "No stats yet for this player. Try again shortly.",
@@ -3641,6 +3653,21 @@ class TrackerApp:
         self.startup_status_label.pack(fill="x", pady=(10, 0))
         self._update_startup_status_label()
 
+        # ---- Privacy ----
+        section_title("Privacy", "", icon_key="startup")
+        privacy_card = Card(self.settings_inner, c, padding=(22, 16), radius=12)
+        privacy_card.pack(fill="x", pady=(0, 6))
+        self.settings_usage_ping_var = tk.BooleanVar(value=self.settings.get("usage_ping", True))
+        self._toggle_row(privacy_card.body, "Send an anonymous daily usage ping",
+                         self.settings_usage_ping_var, self._on_usage_ping_toggle)
+        tk.Label(privacy_card.body, bg=c["SURFACE"], fg=c["FG_MUTED"], font=("Segoe UI", 8),
+                 anchor="w", justify="left", wraplength=740,
+                 text="Once a day, while you're signed in to the game, DF Tracker tells its server that "
+                      "one install is in use and which version it is. It sends a one-way scrambled ID "
+                      "(not your game account ID) and the version number. No name, nickname, stats or "
+                      "address is sent by the app. Turn this off if you'd rather not be counted."
+                 ).pack(fill="x", pady=(8, 0))
+
         # ---- Updates ----
         section_title("Updates", f"You're running version {APP_VERSION}.", icon_key="updates")
 
@@ -3881,7 +3908,37 @@ class TrackerApp:
         self.accounts.refresh_flags_async(force=True)
         if self.accounts.enabled and self.accounts.signed_in:
             self.accounts.refresh_async()
+        self._usage_ping_tick()
         self.root.after(10 * 60 * 1000, self._accounts_tick)
+
+    def _usage_ping_tick(self):
+        """Anonymous once-a-day "this install is in use" ping (see delta_force_ping.py).
+        Needs a game sign-in, the setting on, and a server address; never raises."""
+        try:
+            if not self.settings.get("usage_ping", True):
+                return
+            gateway = getattr(self.accounts, "gateway_url", "")
+            openid = core.current_openid()
+            if not (gateway and openid):
+                return
+            day = time.strftime("%Y-%m-%d", time.gmtime())
+            if self.settings.get("usage_ping_day") == day:
+                return
+            self.settings["usage_ping_day"] = day          # claim today: no repeat while in flight
+
+            def done(ok, day=day):
+                if not ok:                                  # try again at the next tick
+                    self.settings["usage_ping_day"] = ""
+                else:
+                    _save_settings({"usage_ping_day": day})
+            _ping_mod.send_async(gateway, openid, APP_VERSION, on_done=done)
+        except Exception:
+            pass
+
+    def _on_usage_ping_toggle(self):
+        on = bool(self.settings_usage_ping_var.get())
+        _save_settings({"usage_ping": on})
+        self.settings["usage_ping"] = on
 
     def _email_login_allowed(self):
         """Email login is only offered while the server's `email_login` switch
@@ -6215,6 +6272,9 @@ class TrackerApp:
             self._refresh_community_status_ui()
             self._render_community_leaderboard()
             self.start_community_leaderboard_fetch()
+        elif key == "leaderboard":
+            if not getattr(self, "_lb_loaded", True):
+                self._lb_load(1)
         elif key == "settings":
             self._refresh_data_stats()
             self._update_auto_status_label()
@@ -8004,6 +8064,9 @@ class TrackerApp:
                 elif kind == "price_alert_poll_done":
                     self._alert_poll_running = False
                     self._apply_price_results(payload)
+                elif kind == "gd_done":
+                    done, res = payload
+                    done(res)
                 elif kind == "player_search_done":
                     searched_name, result = payload
                     if hasattr(self, "lookup_results_card"):
