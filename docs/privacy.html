@@ -57,10 +57,10 @@
     <nav class="crumbs" aria-label="Breadcrumb"><a href="index.html">Home</a> / Privacy</nav>
 <div class="page-hero" style="padding-bottom:8px"></div><div class="prose">
     <h1 style="font:900 clamp(2.4rem,6vw,3.6rem)/1 var(--display);margin:0 0 10px">Privacy</h1>
-    <p class="updated">Last updated: November 2026</p>
+    <p class="updated">Last updated: December 2026</p>
 
     <div class="note">
-      <p><b>The short version.</b> Your match history stays on your PC. We never see your game password. If you create a DF Tracker account (optional), we store the basics Discord gives us plus how many lookups you've used. You can ask us to delete all of it.</p>
+      <p><b>The short version.</b> Your match history stays on your PC. We never see your game password. Once a day the app sends a scrambled, anonymous "one install is in use" ping, which you can turn off. If you create a DF Tracker account (optional), we store the basics Discord gives us plus how many lookups you've used. You can ask us to delete all of it.</p>
     </div>
 
     <h2>Who we are</h2>
@@ -76,6 +76,9 @@
     <h2>Your game login</h2>
     <p>You sign in to your Delta Force account with Level Infinite. Your game password goes only to Level Infinite. DF Tracker never sends it to any server we run, and we never see or store it.</p>
 
+    <h2>Anonymous usage count (you can turn it off)</h2>
+    <p>Once a day, while you're signed in to the game, the app tells our server that one install is in use. It sends two things: a one-way scrambled ID (a hash of your game account ID, which can't be turned back into it) and the app version number. Our server scrambles that ID a second time with a secret before saving it, and stores only the result, the version, the first and last day it was seen, and how many days it was active. We don't receive or store your name, nickname, email, stats, matches or IP address for this. We use it to see roughly how many people use the app and which versions are out there.</p>
+    <p>Turn it off in the app under <b>Settings, then Privacy</b>. No ping is sent after that. A scrambled ID that was already sent stays in our records unless you ask us to delete it, but it can't be linked to you without your game account ID.</p>
     <h2>Your DF Tracker account (optional)</h2>
     <p>You can sign in with Discord to use online features such as player lookup. Tracking your own matches works without an account. When you sign in, we store:</p>
     <table>
@@ -95,7 +98,7 @@
 
     <h2>Who else handles data</h2>
     <table>
-      <tr><th>Supabase</th><td>Stores DF Tracker accounts and handles sign-in.</td></tr>
+      <tr><th>Supabase</th><td>Stores DF Tracker accounts and the anonymous usage count, and handles sign-in.</td></tr>
       <tr><th>Discord</th><td>Confirms who you are when you sign in.</td></tr>
       <tr><th>Railway</th><td>Hosts our servers.</td></tr>
       <tr><th>RapidAPI and its data provider</th><td>Supply player lookup data.</td></tr>
@@ -113,6 +116,7 @@
     <h2>Your choices</h2>
     <ul>
       <li>Sign out of your DF Tracker account any time in Settings.</li>
+      <li>Turn off the anonymous daily usage ping in Settings, under Privacy.</li>
       <li>Leave the community leaderboard any time in the app.</li>
       <li>Ask to see, correct, or delete the data we hold about you by contacting us (see the top of this page). If you're in the EU or UK, these are your rights under data protection law, and you can also complain to your local data protection authority.</li>
     </ul>
