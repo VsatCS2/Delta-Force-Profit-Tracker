@@ -381,7 +381,7 @@ migrate_legacy_file(Path(__file__).resolve().parent, "match_history.json")
 CACHE_FILE = APP_DATA_DIR / "match_history.json"
 
 CURRENCY_DIVISOR = 1
-CURRENCY_LABEL = "credits"
+CURRENCY_LABEL = "Alloy"
 
 _debug = False
 

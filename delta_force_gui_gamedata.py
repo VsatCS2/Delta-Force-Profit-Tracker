@@ -9,12 +9,23 @@ this class in and only wires up three things -
 All network work runs on a thread and comes back through msg_queue, like the
 rest of the app; the data logic itself lives in delta_force_gameapi.py.
 """
+import hashlib
+import io
 import threading
 import time
+import urllib.request
 import tkinter as tk
 from tkinter import ttk
 
+try:
+    from PIL import Image, ImageDraw, ImageTk
+    _HAVE_PIL = True
+except ImportError:                                  # pictures are optional
+    _HAVE_PIL = False
+
 import delta_force_gameapi as gameapi
+import delta_force_httplog as httplog
+from delta_force_paths import APP_DATA_DIR
 import delta_force_playerapi as papi
 from delta_force_widgets import Card, bind_mousewheel_to_canvas
 
@@ -81,11 +92,126 @@ class GameDataMixin:
                  fg=c["NEGATIVE"] if error else c["FG_MUTED"], font=("Segoe UI", 10),
                  anchor="w", justify="left", wraplength=700).pack(fill="x")
 
-    def _gd_tree(self, parent, columns, height=14):
-        """columns: [(id, heading, width, anchor)] -> striped Treeview."""
+    # ------------------------------------------------------------- pictures
+    _GD_IMG_DIR = APP_DATA_DIR / "gd_images"
+    _GD_IMG_SLOTS = threading.Semaphore(6)           # polite parallel downloads
+
+    def _gd_image_bytes(self, url):
+        disk = self._GD_IMG_DIR / (hashlib.sha1(url.encode()).hexdigest() + ".img")
+        try:
+            if disk.exists():
+                return disk.read_bytes()
+        except Exception:
+            pass
+        with self._GD_IMG_SLOTS:
+            try:
+                if url.startswith("//"):
+                    url = "https:" + url
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": "Mozilla/5.0 DFTracker", "Accept": "image/*,*/*"})
+                t0 = time.time()
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = resp.read(2_000_000)
+                    httplog.log_exchange("GET", url, dict(req.header_items()), None,
+                                         status=resp.status, resp_headers=dict(resp.headers),
+                                         resp_body=f"<{len(data)} bytes>", elapsed=time.time() - t0)
+            except Exception as e:
+                httplog.log_exchange("GET", url, dict(req.header_items()), None,
+                                     error=f"{type(e).__name__}: {e}", elapsed=time.time() - t0)
+                self._gd_img_error = f"{type(e).__name__}: {e}"[:120]
+                return None
+        try:
+            self._GD_IMG_DIR.mkdir(parents=True, exist_ok=True)
+            disk.write_bytes(data)
+        except Exception:
+            pass
+        return data
+
+    def _gd_make_photo(self, data, size, circle):
+        try:
+            img = Image.open(io.BytesIO(data)).convert("RGBA")
+            if circle == "cover":                      # square, fills the whole cell
+                side = min(img.size)
+                left, top = (img.width - side) // 2, (img.height - side) // 2
+                img = img.crop((left, top, left + side, top + side)).resize((size, size), Image.LANCZOS)
+            elif circle:
+                side = min(img.size)
+                left, top = (img.width - side) // 2, (img.height - side) // 2
+                img = img.crop((left, top, left + side, top + side))
+                img = img.resize((size, size), Image.LANCZOS)
+                mask = Image.new("L", (size, size), 0)
+                ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+                img.putalpha(mask)
+            else:
+                img.thumbnail((size, size), Image.LANCZOS)
+                canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                canvas.paste(img, ((size - img.width) // 2, (size - img.height) // 2), img)
+                img = canvas
+            return ImageTk.PhotoImage(img)
+        except Exception:
+            return None
+
+    def _gd_placeholder(self, size):
+        """A neutral 'no avatar' square (person silhouette), made once per size."""
+        cache = self.__dict__.setdefault("_gd_ph_cache", {})
+        if size not in cache and _HAVE_PIL:
+            img = Image.new("RGBA", (size * 4, size * 4), (44, 58, 84, 255))
+            d, w = ImageDraw.Draw(img), size * 4
+            fg = (104, 124, 158, 255)
+            d.ellipse((w * .33, w * .20, w * .67, w * .54), fill=fg)                 # head
+            d.ellipse((w * .16, w * .60, w * .84, w * 1.18), fill=fg)                # shoulders
+            cache[size] = ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+        return cache.get(size)
+
+    def _gd_attach_image(self, tree, iid, url, size=32, circle=False, on_fail=None,
+                         placeholder=False):
+        """Show the picture at `url` in the row's #0 cell once it has loaded."""
+        if not _HAVE_PIL:
+            return
+        ph = self._gd_placeholder(size) if placeholder else None
+        if not url:
+            if ph is not None:
+                tree.item(iid, image=ph)
+            return
+        cache = self.__dict__.setdefault("_gd_img_cache", {})
+        if ph is not None:
+            tree.item(iid, image=ph)                      # shown until the real picture arrives
+        key = (url, size, circle)
+        tree._gd_urls = getattr(tree, "_gd_urls", {})
+        tree._gd_urls[iid] = key
+        if key in cache:
+            if cache[key] is not None:
+                tree.item(iid, image=cache[key])
+            return
+
+        def done(data, tree=tree, iid=iid, key=key):
+            photo = cache.get(key)
+            if photo is None and data:
+                photo = self._gd_make_photo(data, size, circle)
+            cache[key] = photo
+            if photo is None and on_fail:
+                on_fail(getattr(self, "_gd_img_error", "") or "not an image")
+            try:
+                if photo is not None and tree.exists(iid) and tree._gd_urls.get(iid) == key:
+                    tree.item(iid, image=photo)
+            except tk.TclError:
+                pass                                  # the table was rebuilt meanwhile
+        self._gd_run(lambda: self._gd_image_bytes(url), done)
+
+    def _gd_tree(self, parent, columns, height=14, pictures=False, rowheight=None):
+        """columns: [(id, heading, width, anchor)] -> striped Treeview.
+        pictures=True adds a left-hand cell that can hold a small image."""
         c = self.colors
-        tree = ttk.Treeview(parent, columns=[x[0] for x in columns], show="headings",
+        tree = ttk.Treeview(parent, columns=[x[0] for x in columns],
+                            show="tree headings" if pictures else "headings",
                             height=height, selectmode="browse")
+        if rowheight:                                  # tighter rows, same look as the others
+            name = f"GD{rowheight}.Treeview"
+            ttk.Style().configure(name, rowheight=rowheight)
+            tree.configure(style=name)
+        if pictures:
+            tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
+            tree.heading("#0", text="")
         for cid, head, width, anchor in columns:
             tree.heading(cid, text=head, anchor=anchor)
             tree.column(cid, width=width, minwidth=50, anchor=anchor,
@@ -137,9 +263,9 @@ class GameDataMixin:
         self._pill_button(bar.body, "Refresh", lambda: self._lb_load(self._lb_page),
                           primary=False).pack(side="left", padx=(10, 0))
         self._lb_prev = self._pill_button(bar.body, "‹ Prev", lambda: self._lb_load(self._lb_page - 1))
-        self._lb_prev.pack(side="right")
         self._lb_next = self._pill_button(bar.body, "Next ›", lambda: self._lb_load(self._lb_page + 1))
-        self._lb_next.pack(side="right", padx=(0, 8))
+        self._lb_next.pack(side="right")
+        self._lb_prev.pack(side="right", padx=(0, 8))
 
         self._lb_card = Card(inner, c, padding=(18, 16), radius=14)
         self._lb_card.pack(fill="x", padx=(0, 6))
@@ -173,24 +299,49 @@ class GameDataMixin:
         body = self._lb_card.body
         for w in body.winfo_children():
             w.destroy()
-        tree = self._gd_tree(body, [("rank", "#", 60, "w"), ("name", "Player", 260, "w"),
-                                    ("score", "Score", 120, "e"), ("level", gameapi.level_label(self._lb_board_id()), 90, "e")],
-                             height=min(len(res["rows"]), 20))
+        ops = self._lb_board_id() == 1001
+        cols = [("rank", "#", 44, "w"), ("name", "Player", 180, "w"), ("score", "Score", 80, "e")]
+        if ops:
+            cols.append(("tier", "Rank", 120, "w"))
+        cols.append(("level", gameapi.level_label(self._lb_board_id()), 64, "e"))
+        tree = self._gd_tree(body, cols, height=min(len(res["rows"]), 20), pictures=True,
+                             rowheight=30)
         self._lb_rows = {}
         for i, r in enumerate(res["rows"]):
             iid = f"r{i}"
             self._lb_rows[iid] = r
+            vals = [r["rank"], r["name"], _n(r["score"])]
+            if ops:
+                vals.append(f"★ {r['stars']:,}  Pinnacle" if r["stars"] else (r["tier"] or ""))
+            vals.append(r["level"] or "")
             tree.insert("", "end", iid=iid, tags=("even" if i % 2 == 0 else "odd",),
-                        values=(r["rank"], r["name"], _n(r["score"]), r["level"] or ""))
+                        values=vals)
+            self._gd_attach_image(tree, iid, r.get("pic_url"), 26, circle="cover",
+                                  on_fail=self._lb_pic_failed, placeholder=True)
         tree.bind("<Double-1>", self._lb_open_player)
         tree.configure(cursor="hand2")
         tree.pack(fill="x")
         foot = f"Page {res['page']}"
         if res["self_rank"]:
             foot += f"   ·   Your rank: #{res['self_rank']:,}"
-        tk.Label(body, text=foot, bg=c["SURFACE"], fg=c["FG_MUTED"],
-                 font=("Segoe UI", 9), anchor="w").pack(fill="x", pady=(8, 0))
+        links = sum(1 for r in res["rows"] if r.get("pic_url"))
+        foot += f"   ·   Profile pictures: {links} of {len(res['rows'])} rows had a link"
+        sample = next((r["pic_raw"] for r in res["rows"] if r.get("pic_raw")), "")
+        if sample:
+            foot += f" (e.g. {sample[:60]})"
+        self._lb_foot = tk.Label(body, text=foot, bg=c["SURFACE"], fg=c["FG_MUTED"],
+                                 font=("Segoe UI", 9), anchor="w")
+        self._lb_foot.pack(fill="x", pady=(8, 0))
+        self._lb_pic_errors = 0
         self._lb_loaded = True
+
+    def _lb_pic_failed(self, why):
+        try:
+            self._lb_pic_errors += 1
+            self._lb_foot.configure(text=self._lb_foot.cget("text").split("   ·   Pictures failed")[0]
+                                    + f"   ·   Pictures failed: {self._lb_pic_errors} ({why})")
+        except Exception:
+            pass
 
     def _lb_open_player(self, event):
         tree = event.widget
@@ -224,7 +375,7 @@ class GameDataMixin:
             self._mk_search_wrap, "Check prices", self._mk_search,
             "_mk_query_var", "_mk_query_entry")
         self._mk_hint = tk.Label(
-            inner, text="Type part of an item name, e.g. \"Reactor\" or \"Keycard\". "
+            inner, wraplength=640, justify="left", text="Type part of an item name, e.g. \"Reactor\" or \"Keycard\". "
                         "Up to 40 matching items are priced in one go.",
             bg=c["BG_TOP"], fg=c["FG_MUTED"], font=("Segoe UI", 9), anchor="w")
         self._mk_hint.pack(fill="x", pady=(0, 10))
@@ -236,22 +387,34 @@ class GameDataMixin:
         self._mk_detail_card.pack(fill="x", padx=(0, 6))
         self._gd_note("_mk_detail_card", "Double-click an item to see its cheapest listings.")
         self._mk_rows, self._mk_exchange_start, self._mk_exchange_rows = {}, 0, []
+        self._mk_exchange_finished = False
 
     def _mk_set_mode(self, mode):
         self._mk_mode = mode
+        self._mk_btn_auction.set_variant(mode == "auction")
+        self._mk_btn_exchange.set_variant(mode == "exchange")
+        # Both modes use the search box: item lookup (Auction) or a filter
+        # over the loaded list (Exchange).
+        self._mk_search_btn.configure(text="Check prices" if mode == "auction" else "Filter")
+        self._mk_hint.configure(
+            text="Type part of an item name, e.g. \"Reactor\" or \"Keycard\". "
+                 "Up to 40 matching items are priced in one go." if mode == "auction" else
+                 "The Exchange is a barter shop: you hand in items (shown under Costs) and get the "
+                 "listed item back. Filter by item or category, e.g. \"Rifle\".")
+        self._mk_query_var.set("")
         if mode == "auction":
-            self._mk_search_wrap.pack(fill="x", before=self._mk_hint)
-            self._mk_hint.pack(fill="x", pady=(0, 10))
             self._gd_note("_mk_card", "Search for an item above.")
+            self._gd_note("_mk_detail_card", "Double-click an item to see its cheapest listings.")
         else:
-            self._mk_search_wrap.pack_forget()
-            self._mk_hint.pack_forget()
             self._mk_exchange_start, self._mk_exchange_rows = 0, []
+            self._gd_note("_mk_detail_card", "Costs are items you hand in (e.g. 1 x Item + 2 x Item); "
+                                              "click a row to see them.")
             self._mk_load_exchange()
-        self._gd_note("_mk_detail_card", "Double-click an item to see its cheapest listings."
-                      if mode == "auction" else "Reference prices come from the game's Exchange.")
 
     def _mk_search(self):
+        if self._mk_mode == "exchange":
+            self._mk_render_exchange()
+            return
         matches = gameapi.search_items(self._mk_query_var.get(), limit=40)
         if not matches:
             self._gd_note("_mk_card", "No items match that name. Try a shorter word.", error=True)
@@ -284,7 +447,7 @@ class GameDataMixin:
         tree.bind("<Double-1>", self._mk_open_item)
         tree.configure(cursor="hand2")
         tree.pack(fill="x")
-        note = "Prices in credits. Lowest = cheapest current listing."
+        note = "Prices in Alloy. Lowest = cheapest current listing."
         if res.get("tax_percent"):
             note += f"  Auction fee: about {res['tax_percent']:g}%."
         tk.Label(body, text=note, bg=c["SURFACE"], fg=c["FG_MUTED"], font=("Segoe UI", 9),
@@ -331,24 +494,126 @@ class GameDataMixin:
         if res.get("error"):
             self._gd_note("_mk_card", res["error"], error=True)
             return
-        c = self.colors
         self._mk_exchange_rows += res["rows"]
         self._mk_exchange_start = res["next_start"]
+        self._mk_exchange_finished = bool(res["finished"]) or not res["rows"]
+        self._mk_render_exchange()
+
+    def _gd_icon_label(self, parent, url, size=40, bg=None):
+        """A square label that shows the picture at `url` once it has loaded."""
+        c = self.colors
+        lab = tk.Label(parent, bg=bg or c["SURFACE"], width=size // 8 + 1)
+        lab.configure(width=0, height=0)
+        ph = self._gd_placeholder(size) if _HAVE_PIL else None
+        if ph is not None:
+            lab.configure(image=ph)
+            lab.image = ph
+        if url and _HAVE_PIL:
+            cache = self.__dict__.setdefault("_gd_img_cache", {})
+            key = (url, size, False)
+
+            def show(photo, lab=lab):
+                try:
+                    if photo is not None and lab.winfo_exists():
+                        lab.configure(image=photo)
+                        lab.image = photo
+                except tk.TclError:
+                    pass
+            if cache.get(key) is not None:
+                show(cache[key])
+            else:
+                def done(data, key=key):
+                    photo = cache.get(key) or (self._gd_make_photo(data, size, False) if data else None)
+                    cache[key] = photo
+                    show(photo)
+                self._gd_run(lambda: self._gd_image_bytes(url), done)
+        return lab
+
+    def _mk_exchange_detail(self, event):
+        """Click an Exchange row -> what you hand in, one line per item, with pictures."""
+        tree = event.widget
+        sel = tree.selection()
+        r = self._mk_ex_view.get(sel[0]) if sel else None
+        if not r:
+            return
+        import json
+        c = self.colors
+        body = self._mk_detail_card.body
+        for w in body.winfo_children():
+            w.destroy()
+
+        def line(parent, url, text, sub="", size=40):
+            row = tk.Frame(parent, bg=c["SURFACE"])
+            row.pack(fill="x", pady=3)
+            self._gd_icon_label(row, url, size).pack(side="left", padx=(0, 12))
+            tk.Label(row, text=text, bg=c["SURFACE"], fg=c["FG"], font=("Segoe UI", 11),
+                     anchor="w").pack(side="left")
+            if sub:
+                tk.Label(row, text=sub, bg=c["SURFACE"], fg=c["FG_MUTED"], font=("Segoe UI", 9),
+                         anchor="w").pack(side="left", padx=(10, 0))
+
+        tk.Label(body, text="YOU GET", bg=c["SURFACE"], fg=c["FG_MUTED"],
+                 font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x")
+        line(body, gameapi.icon_url(r["id"]), r["name"], r["group"] or "", 48)
+        tk.Label(body, text="YOU HAND IN", bg=c["SURFACE"], fg=c["FG_MUTED"],
+                 font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", pady=(12, 0))
+        if not r["cost_parts"]:
+            tk.Label(body, text="Nothing listed for this entry.", bg=c["SURFACE"], fg=c["FG_MUTED"],
+                     font=("Segoe UI", 10), anchor="w").pack(fill="x")
+        for amount, item, name in r["cost_parts"]:
+            line(body, gameapi.icon_url(item) if item else "", f"{amount:,} × {name}",
+                 "" if not name.startswith("(currency") else "unknown currency id: see raw below")
+        extra = []
+        if r["condition"]:
+            extra.append(f"Unlock: {r['condition']}")
+        raw = {k: v for k, v in r["raw"].items() if k not in ("prop_info", "assemble_info")}
+        extra.append("Raw: " + json.dumps(raw)[:500])
+        tk.Label(body, text="\n".join(extra), bg=c["SURFACE"], fg=c["FG_MUTED"], font=("Segoe UI", 8),
+                 anchor="w", justify="left", wraplength=700).pack(fill="x", pady=(12, 0))
+
+    def _mk_render_exchange(self):
+        c = self.colors
         body = self._mk_card.body
         for w in body.winfo_children():
             w.destroy()
-        rows = self._mk_exchange_rows
-        if not rows:
+        all_rows = self._mk_exchange_rows
+        if not all_rows:
             self._gd_note("_mk_card", "The Exchange returned no items.")
             return
-        tree = self._gd_tree(body, [("name", "Item", 200, "w"), ("price", "Price", 90, "e"),
-                                    ("recycle", "Sells back", 90, "e"), ("limit", "Limit", 60, "e"),
-                                    ("lv", "Unlock Lv", 80, "e")], height=min(len(rows), 18))
-        self._gd_fill(tree, [(r["name"], _money(r["price"]), _money(r["recycle"]),
-                              r["limit"] or "-", r["unlock_level"] or "-") for r in rows])
-        tree.pack(fill="x")
-        if not res["finished"] and res["rows"]:
+        q = self._mk_query_var.get().strip().lower()
+        rows = [r for r in all_rows if not q or q in r["name"].lower() or q in (r["group"] or "").lower()]
+        if not rows:
+            tk.Label(body, text="Nothing loaded matches that. Press Load more to fetch more of the list.",
+                     bg=c["SURFACE"], fg=c["FG_MUTED"], font=("Segoe UI", 10),
+                     anchor="w").pack(fill="x")
+        else:
+            # Columns the shop doesn't fill in (no data at all) are left out.
+            cols = [("name", "Item", 170, "w"), ("group", "Category", 90, "w"),
+                    ("price", "Hand in", 200, "w")]
+            if any(r["recycle"] for r in rows):
+                cols.append(("recycle", "Sells back", 80, "e"))
+            if any(r["limit"] for r in rows):
+                cols.append(("limit", "Limit", 60, "e"))
+            if any(r["unlock_level"] or r["condition"] for r in rows):
+                cols.append(("lv", "Unlock", 60, "e"))
+            tree = self._gd_tree(body, cols, height=min(len(rows), 18), pictures=True)
+            for i, r in enumerate(rows):
+                vals = {"name": r["name"], "group": r["group"] or "-", "price": r["cost_short"] or "Not sold",
+                        "recycle": _money(r["recycle"]), "limit": r["limit"] or "-",
+                        "lv": r["unlock_level"] or ("Quest" if r["condition"] else "-")}
+                iid = f"r{i}"
+                tree.insert("", "end", iid=iid, values=[vals[k[0]] for k in cols],
+                            tags=("even" if i % 2 == 0 else "odd",))
+                self._gd_attach_image(tree, iid, gameapi.icon_url(r["id"]), 32)
+            tree.bind("<<TreeviewSelect>>", self._mk_exchange_detail)
+            self._mk_ex_view = {f"r{i}": r for i, r in enumerate(rows)}
+            tree.configure(cursor="hand2")
+            tree.pack(fill="x")
+        if not self._mk_exchange_finished:
             self._pill_button(body, "Load more", self._mk_load_exchange).pack(anchor="w", pady=(10, 0))
+        tk.Label(body, text=f"{len(rows):,} of {len(all_rows):,} loaded items shown.",
+                 bg=c["SURFACE"], fg=c["FG_MUTED"], font=("Segoe UI", 9),
+                 anchor="w").pack(fill="x", pady=(8, 0))
 
     # ========================================================== weapon codes
     def _build_weapons_section(self):
@@ -394,11 +659,16 @@ class GameDataMixin:
             tk.Label(body, text="No attachments on this build.", bg=c["SURFACE"],
                      fg=c["FG_MUTED"], font=("Segoe UI", 10), anchor="w").pack(fill="x")
             return
-        tree = self._gd_tree(body, [("slot", "Slot", 130, "w"), ("name", "Attachment", 330, "w")],
-                             height=min(len(res["parts"]), 14))
-        self._gd_fill(tree, [(p["slot"], ("      " * p.get("depth", 0)) + p["name"]
-                              + ("" if not p["name"].startswith("Item ") else "  (name unknown)"))
-                             for p in res["parts"]])
+        tree = self._gd_tree(body, [("slot", "Slot", 150, "w"), ("name", "Attachment", 330, "w")],
+                             height=min(len(res["parts"]), 14), pictures=True)
+        for i, p in enumerate(res["parts"]):
+            d = p.get("depth", 0)
+            slot = ("    " * (d - 1) + "↳ " if d else "") + p["slot"]
+            name = p["name"] + ("  (name unknown)" if p["name"].startswith("Item ") else "")
+            iid = f"r{i}"
+            tree.insert("", "end", iid=iid, values=(slot, name),
+                        tags=("even" if i % 2 == 0 else "odd",))
+            self._gd_attach_image(tree, iid, p.get("icon"), 32)
         tree.pack(fill="x")
         self._wc_raw = res.get("raw") or {}
         self._pill_button(body, "Copy raw data", self._wc_copy_raw).pack(anchor="w", pady=(12, 0))

@@ -63,7 +63,7 @@ CHANGELOG = {
     "2.0.0": [
         "New: Sign in with Discord - a free DF Tracker account is now needed for Player Lookup and the Search Overlay. You'll find it under Settings → Account. Tracking your own matches still needs no account",
         "New: 7 color themes - Midnight, Obsidian, Ember, Glacier, Forest, Dusk and Daylight. Pick one with the colored dots at the top of Settings → Appearance. Each has its own banner artwork, or you can choose your own picture",
-        "New: Operators page - see what each operator has earned you in credits, click a column to sort, and double-click an operator to see its matches",
+        "New: Operators page - see what each operator has earned you in Alloy, click a column to sort, and double-click an operator to see its matches",
         "Improved: Player Lookup now runs through DF Tracker's own server, with a daily lookup allowance you can see in Settings → Account (it resets at midnight UTC)",
         "Fixed: mouse-wheel scrolling now goes to the list under your cursor, and passes through to the page when that list has nothing to scroll",
         "Note: Player Lookup and the Search Overlay now send your searches, with your DF Tracker account, to DF Tracker's server, which forwards them to a third-party game-data API. Extended Stats and Price Alerts still use deltaforceapi.com",

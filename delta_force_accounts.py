@@ -464,6 +464,12 @@ class Accounts:
     def tier(self):
         return (self._ent or {}).get("tier", "free")
 
+    @property
+    def debug_log(self):
+        """True when the admin panel has switched on full HTTP logging for
+        this account."""
+        return bool(self.signed_in and (self._ent or {}).get("debug_log"))
+
     def usage(self, feature):
         f = ((self._ent or {}).get("features") or {}).get(feature) or {}
         return f.get("used", 0), f.get("limit")

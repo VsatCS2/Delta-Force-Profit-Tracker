@@ -80,10 +80,17 @@ def _load_names() -> dict:
     return _names
 
 
+# Currencies are items too. Ids not in the name files go here; add more as found
+# (or put {"id": "Name"} in delta_force_parts.json in the app-data folder).
+CURRENCY_NAMES = {"17020000010": "Alloy", "17020000050": "Wildshore Coin"}
+
+
 def item_name(prop_id) -> str:
     entry = _load_names()["items"].get(str(prop_id))
     if entry and entry[0]:
         return entry[0]
+    if str(prop_id) in CURRENCY_NAMES:
+        return CURRENCY_NAMES[str(prop_id)]
     e = _items().get(str(prop_id))
     return (e or {}).get("name") or f"Item {prop_id}"
 
@@ -139,12 +146,78 @@ def _level(item: dict, board: int) -> int:
     return papi._i(item.get("level"))
 
 
+# Operations rank tiers (minimum points, name). From the in-game ranked
+# tables; below Bronze III (1000) is unknown, so those get no tier.
+OPS_TIERS = [(1000, "Bronze III"), (1150, "Bronze II"), (1300, "Bronze I"),
+             (1450, "Silver III"), (1600, "Silver II"), (1750, "Silver I"),
+             (1900, "Gold IV"), (2100, "Gold III"), (2300, "Gold II"), (2500, "Gold I"),
+             (2700, "Platinum IV"), (2900, "Platinum III"), (3100, "Platinum II"),
+             (3300, "Platinum I"),
+             (3500, "Diamond V"), (3750, "Diamond IV"), (4000, "Diamond III"),
+             (4250, "Diamond II"), (4500, "Diamond I"),
+             (4750, "Black Hawk V"), (5000, "Black Hawk IV"), (5250, "Black Hawk III"),
+             (5500, "Black Hawk II"), (5750, "Black Hawk I"),
+             (6000, "DF Pinnacle")]
+
+
+def rank_info(points) -> dict:
+    """Operations rank name and, from 6000 up, the star count (one star per
+    50 points, the first at 6000)."""
+    points = papi._i(points)
+    tier = ""
+    for minimum, name in OPS_TIERS:
+        if points >= minimum:
+            tier = name
+    stars = (points - 6000) // 50 + 1 if points >= 6000 else 0
+    return {"tier": tier, "stars": stars}
+
+
+def icon_url(prop_id) -> str:
+    return f"https://cdn.th.gl/delta-force/icons/db/item_{int(prop_id)}.webp" if prop_id else ""
+
+
+_avatars: dict = {}
+
+
+def _load_avatars() -> dict:
+    if _avatars:
+        return _avatars
+    _avatars.update(base="", ids={})
+    try:
+        from delta_force_paths import resource_path
+        data = json.loads(resource_path("delta_force_avatars.json").read_text(encoding="utf-8"))
+        _avatars.update(base=data.get("base") or "", ids=data.get("ids") or {})
+    except Exception:
+        pass
+    return _avatars
+
+
+def avatar_url(value) -> str:
+    """The API's `pic_url` is an avatar ID (e.g. 42010050521), not a link. The
+    game's avatar list maps each ID to its picture; we use the 200px version.
+    A real link is passed through; an ID we don't know gets no picture."""
+    v = str(value or "").strip()
+    if v.startswith("//"):
+        return "https:" + v
+    if v.startswith("http"):
+        return v
+    av = _load_avatars()
+    f = av["ids"].get(v)
+    if not f:
+        return ""
+    return f"{av['base']}{f}"                       # the full-size image_url
+
+
 def _row(item: dict, rank: int, board: int) -> dict:
     ex = item.get("ex_data") or {}
     score = item.get("score")
     if score in (None, 0) and ex.get("value"):
         score = ex.get("value")
+    info = rank_info(score) if board == 1001 else {"tier": "", "stars": 0}
     return {"rank": rank,
+            "pic_url": avatar_url(item.get("pic_url") or item.get("logo")),
+            "pic_raw": str(item.get("pic_url") or item.get("logo") or ""),
+            "tier": info["tier"], "stars": info["stars"],
             "name": item.get("nick_name") or item.get("nick") or "(hidden)",
             "player_id": papi._i(item.get("player_id")),
             "score": papi._i(score),
@@ -213,13 +286,23 @@ def market(prop_ids: list) -> dict:
 
 
 def listings(prop_id: int, limit: int = 12) -> dict:
-    """The cheapest individual listings for one item -> {rows} or {error}."""
-    d = papi._call("/auction/get", {"prop_id": int(prop_id)})
+    """The cheapest individual listings for one item -> {rows} or {error}.
+    The endpoint wants the item inside an `info` object (a bare prop_id comes
+    back as AuctionPropDescNotFound), so it is sent both ways, and the batch
+    endpoint is the fallback."""
+    pid = int(prop_id)
+    info = {"prop_id": pid, "limit": 20, "skip": 0}
+    d = papi._call("/auction/get", {"prop_id": pid, "info": info})
+    if d is None and "NotFound" in str(papi.LAST.get("problem") or ""):
+        d = papi._call("/auction/get/many", {"infos": [info], "prop_ids": [pid]})
     if d is None:
+        if "NotFound" in str(papi.LAST.get("problem") or ""):
+            return {"error": "The auction has no entry for this item (it may not be tradable)."}
         return _err()
     rows = []
-    for info in d.get("sale_list_infos") or []:
-        for s in info.get("sale_lists") or []:
+    # /auction/get -> sale_list_infos[]; /auction/get/many -> sale_lists[] (the same info objects)
+    for info_ in (d.get("sale_list_infos") or d.get("sale_lists") or []):
+        for s in info_.get("sale_lists") or []:
             prop = s.get("prop") or {}
             rows.append({"price": papi._i(s.get("price")),
                          "qty": papi._i(s.get("selling_num") or prop.get("num"), 1),
@@ -231,6 +314,67 @@ def listings(prop_id: int, limit: int = 12) -> dict:
 
 
 # --------------------------------------------------------------------- exchange
+ITEM_ID_MIN = 1_000_000          # real item ids are 8+ digits; smaller numbers are currency codes
+
+
+def _cost_parts(m: dict) -> list:
+    """What an Exchange entry costs. It is mostly a barter: `prices` lists the
+    items to hand in (each entry's item id is in `gid` or, in a lot of
+    entries, in `money_type`) and `price` is how many. Fish entries are paid
+    from `fish_costs` in Wildshore Coins. Returns [(amount, item_id, label)]."""
+    parts = []
+    for key, fallback in (("prices", ""), ("fish_costs", "Wildshore Coin")):
+        for p in m.get(key) or []:
+            amount = papi._i(p.get("price"))
+            gid, mt = papi._i(p.get("gid")), papi._i(p.get("money_type"))
+            item = gid or (mt if mt >= ITEM_ID_MIN else 0)
+            if item:
+                name = item_name(item)
+                if fallback and name.startswith("Item "):
+                    name = fallback
+                parts.append((amount, item, name))
+            elif amount:
+                label = fallback or ("Alloy" if mt == 0 else f"(currency {mt})")
+                parts.append((amount, 0, label))
+    ex_id, ex_n = papi._i(m.get("exchange_id")), papi._i(m.get("exchange_num"))
+    if ex_id and not any(i == ex_id for _a, i, _n in parts):
+        parts.append((ex_n or 1, ex_id, item_name(ex_id)))
+    return parts
+
+
+def _first_price(m: dict):
+    """(credits, other): credits only when the shop charges plain money."""
+    parts = _cost_parts(m)
+    credits = next((a for a, i, n in parts if not i and n == "Alloy"), 0)
+    return credits, [p for p in parts if p[1]]
+
+
+def _price_text(m: dict) -> str:
+    """'1 x Item A + 2 x Item B' for a barter; '12,058' for plain credits;
+    '' when nothing is listed."""
+    out = []
+    for amount, item, name in _cost_parts(m):
+        out.append(f"{amount:,}" if name == "Alloy" and not item
+                   else f"{amount:,} x {name}")
+    return " + ".join(out)
+
+
+def _price_short(m: dict) -> str:
+    """One compact line for the table: currency amounts plus a count of the
+    other items to hand in ('100,000 Tekniq Alloy + 1 item'); click a row for the list."""
+    cur, items = [], 0
+    for amount, item, name in _cost_parts(m):
+        if not item and name == "Alloy":
+            cur.append(f"{amount:,}")
+        elif str(item) in CURRENCY_NAMES or name == "Wildshore Coin":
+            cur.append(f"{amount:,} {name}")
+        else:
+            items += 1
+    if items:
+        cur.append(f"{items} item{'s' if items != 1 else ''}")
+    return " + ".join(cur)
+
+
 def exchange(start: int = 0, count: int = 40) -> dict:
     """Exchange (mall) entries with current reference prices ->
     {rows, finished, next_start} or {error}."""
@@ -241,10 +385,10 @@ def exchange(start: int = 0, count: int = 40) -> dict:
     for m in d.get("buy_props") or []:
         prop = m.get("prop_info") or {}
         pid = papi._i(prop.get("id"))
-        prices = [(papi._i(p.get("price")), papi._i(p.get("money_type")))
-                  for p in (m.get("prices") or [])]
-        rows.append({"id": pid, "name": item_name(pid),
-                     "price": prices[0][0] if prices else 0,
+        rows.append({"id": pid, "name": item_name(pid), "group": item_group(pid),
+                     "price": _first_price(m)[0], "cost": _price_text(m), "raw": m,
+                     "cost_parts": _cost_parts(m), "cost_short": _price_short(m),
+                     "condition": str(m.get("unlock_condition") or ""),
                      "recycle": papi._i(m.get("mall_recycle_price")),
                      "for_sale": bool(m.get("for_sale", True)),
                      "limit": papi._i(m.get("purchase_limit") or m.get("limit_num")),
@@ -255,21 +399,25 @@ def exchange(start: int = 0, count: int = 40) -> dict:
 
 # ---------------------------------------------------------------------- weapons
 def _component_rows(prop: dict, depth: int = 0) -> list:
-    """Every attachment on a weapon. Attachments can carry their own
-    attachments (a scope with a mount, a magazine with ammo...), so this
-    walks the whole tree; `depth` indents the nested ones."""
-    rows = []
+    """Every attachment on a weapon, each followed by the attachments it
+    carries itself (a scope with a mount, a magazine with ammo...).
+    `depth` marks the nested ones."""
+    groups = []
     for c in prop.get("components") or []:
         data = c.get("prop_data") or {}
         pid = papi._i(data.get("id"))
+        group = []
         if pid:
-            rows.append({"slot": slot_name(c.get("slot")), "slot_no": papi._i(c.get("slot")),
-                         "id": pid, "name": item_name(pid), "depth": depth})
+            group.append({"slot": slot_name(c.get("slot")), "slot_no": papi._i(c.get("slot")),
+                          "id": pid, "name": item_name(pid), "depth": depth,
+                          "icon": icon_url(pid)})
         if depth < 4:
-            rows += _component_rows(data, depth + 1)
+            group += _component_rows(data, depth + 1)
+        if group:
+            groups.append((papi._i(c.get("slot")), group))
     if depth == 0:
-        rows.sort(key=lambda r: (r["depth"], r["slot_no"]))
-    return rows
+        groups.sort(key=lambda g: g[0])
+    return [r for _, g in groups for r in g]
 
 
 def _extra_weapon_rows(prop: dict) -> list:
@@ -280,7 +428,8 @@ def _extra_weapon_rows(prop: dict) -> list:
     for label, pid in (("Ammo", bullets), ("Skin", papi._i(w.get("skin_id"))),
                        ("Charm", papi._i(w.get("pendant_id")))):
         if pid:
-            rows.append({"slot": label, "id": pid, "name": item_name(pid), "depth": 0})
+            rows.append({"slot": label, "id": pid, "name": item_name(pid), "depth": 0,
+                         "icon": icon_url(pid)})
     return rows
 
 

@@ -15,3 +15,9 @@ The new pages use the same sign-in and daily lookup allowance as Player Lookup.
 
 - **On 2.1.1 or earlier:** open **Settings -> Check for Updates** and let the app install it.
 - **New to DF Tracker:** download `DeltaForceTracker-Setup-2.2.0.exe`.
+
+## Also in 2.2.0
+- Weapon attachments, Exchange items and leaderboard players now show pictures.
+- Weapon Codes: nested attachments sit under their parent with a ↳ marker.
+- Operations leaderboard shows rank tier and star count (one star per 50 points from 6000).
+- Market: fixed the Exchange/Auction tab switch; Exchange has a filter box and a Category column.

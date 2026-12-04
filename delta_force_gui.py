@@ -57,6 +57,7 @@ from delta_force_widgets import (
 )
 import delta_force_themes as themes_mod
 import delta_force_accounts as accounts_mod
+import delta_force_httplog as httplog
 import delta_force_ping as _ping_mod
 from delta_force_gui_gamedata import GameDataMixin
 THEMES, DEFAULT_THEME = themes_mod.THEMES, themes_mod.DEFAULT_THEME
@@ -83,6 +84,14 @@ AVATAR_DIR.mkdir(exist_ok=True)
 TAB_FEATURES = {"lookup": "player_lookup", "alerts": "price_alerts",
                 "community": "community", "leaderboard": "player_lookup",
                 "market": "player_lookup", "weapons": "player_lookup"}
+# Admin page -> Features has a "page_<key>" switch for every page (except
+# Settings). Off = the page disappears from the menu for everyone. Pages that
+# need the gateway start hidden until the app has read the switch, so a build
+# never shows an unfinished page by accident.
+PAGE_DEFAULT_VISIBLE = {"overview": True, "profile": True, "maps": True, "operators": True,
+                        "matches": True, "reds": True, "doors": True, "fishing": True,
+                        "community": True, "lookup": True, "alerts": True,
+                        "leaderboard": False, "market": False, "weapons": False}
 PAGE_TITLES = {"lookup": "Player Lookup", "alerts": "Price Alerts",
                "community": "Community", "leaderboard": "Leaderboard",
                "market": "Market", "weapons": "Weapon Codes"}
@@ -541,6 +550,7 @@ class TrackerApp(GameDataMixin):
         self._build_weapons_section()
         self._build_alerts_section()
         self._build_settings_section()
+        self._apply_page_visibility()
         self._show_section(self.active_section)
 
     # ------------------------------------------------------------------
@@ -617,7 +627,8 @@ class TrackerApp(GameDataMixin):
         lvl = self._sb_tight
         for item in self._nav_items.values():
             item.configure(height=(46, 40, 34, 28)[lvl])
-            item.pack_configure(pady=(3, 2, 1, 0)[lvl])
+            if item.winfo_manager() == "pack":        # a hidden page stays hidden
+                item.pack_configure(pady=(3, 2, 1, 0)[lvl])
         self._sb_brand.pack_configure(pady=[(26, 20), (16, 10), (10, 6), (8, 4)][lvl])
         self._sb_divider.pack_configure(pady=[(0, 18), (0, 10), (0, 6), (0, 4)][lvl])
         if lvl >= 2:
@@ -650,7 +661,29 @@ class TrackerApp(GameDataMixin):
             self._apply_sidebar_density()
             self.root.after_idle(self._fit_sidebar)
 
+    def _page_enabled(self, key):
+        if key not in PAGE_DEFAULT_VISIBLE:
+            return True                                # Settings is always there
+        return self.accounts.flag(f"page_{key}", PAGE_DEFAULT_VISIBLE[key])
+
+    def _apply_page_visibility(self):
+        """Show or hide menu entries to match the admin page's switches."""
+        want = [k for k, _l, _i in self.NAV_ITEMS if self._page_enabled(k)]
+        have = [k for k, it in self._nav_items.items() if it.winfo_manager() == "pack"]
+        if want != have:
+            pad = (3, 2, 1, 0)[getattr(self, "_sb_tight", 0)]
+            for k, it in self._nav_items.items():
+                it.pack_forget()
+            for k, _l, _i in self.NAV_ITEMS:
+                if k in want:
+                    self._nav_items[k].pack(fill="x", pady=pad)
+            self.root.after_idle(self._fit_sidebar)
+        if getattr(self, "active_section", None) and self.active_section not in want:
+            self._show_section(want[0] if want else "settings")
+
     def _show_section(self, key: str):
+        if not self._page_enabled(key):                 # e.g. a page switched off since last visit
+            key = next((k for k, _l, _i in self.NAV_ITEMS if self._page_enabled(k)), "settings")
         self.active_section = key
         for k, item in self._nav_items.items():
             item.set_active(k == key)
@@ -1698,11 +1731,11 @@ class TrackerApp(GameDataMixin):
                 text=f"{core.fmt_money(best['net_income'])} · {best['map_name']}",
                 fg=c["POSITIVE"] if best["net_income"] >= 0 else c["NEGATIVE"])
         else:
-            # "0 credits", not a bare dash - matches NET's zero-state
+            # "0 Alloy", not a bare dash - matches NET's zero-state
             # instead of looking like the field is broken/empty, and the
             # matches line below makes clear this is "started, nothing
             # played yet" rather than actually having no data.
-            self.session_best_label.configure(text="0 credits", fg=c["FG"])
+            self.session_best_label.configure(text="0 Alloy", fg=c["FG"])
 
         if stats["matches"] == 0:
             self.session_matches_label.configure(
@@ -1801,7 +1834,7 @@ class TrackerApp(GameDataMixin):
 
         self._section_heading(
             frame, "Operators",
-            "What each operator has earned you, in credits. Click a column "
+            "What each operator has earned you, in Alloy. Click a column "
             "to sort, double-click a row to see its matches.")
 
         self.operators_summary = tk.Label(
@@ -1902,7 +1935,7 @@ class TrackerApp(GameDataMixin):
                          reverse=self.operators_sort_reverse)
 
         def amount(n):                    # the summary line says "credits"
-            return core.fmt_money(n).replace(" credits", "")
+            return core.fmt_money(n).replace(" Alloy", "")
 
         if groups:
             total = sum(g["net"] for g in groups.values())
@@ -2921,7 +2954,7 @@ class TrackerApp(GameDataMixin):
         self.alert_target_entry.pack(padx=10, pady=7)
         self.alert_target_entry.bind(
             "<Return>", lambda e: self._add_price_alert())
-        tk.Label(target_row, text="credits or less", bg=c["SURFACE"],
+        tk.Label(target_row, text="Alloy or less", bg=c["SURFACE"],
                  fg=c["FG_DIM"], font=("Segoe UI", 10)).pack(side="left",
                                                               padx=(10, 12))
         self._pill_button(target_row, "Add Alert", self._add_price_alert,
@@ -3891,6 +3924,8 @@ class TrackerApp(GameDataMixin):
         self._account_cancel = None
         self._account_body = None
         self.accounts = accounts_mod.Accounts()
+        httplog.install()
+        httplog.set_sink(lambda m: self.msg_queue.put(("debug", m)))
         if self.accounts.enabled:
             try:
                 import delta_force_playerapi as _pa
@@ -3905,6 +3940,7 @@ class TrackerApp(GameDataMixin):
         # Public switches (no sign-in needed). Always ask the server on launch and
         # on every tick: trusting a recent saved copy meant a switch you had just
         # flipped could take up to 10 minutes to reach a freshly reopened app.
+        self._apply_http_debug()
         self.accounts.refresh_flags_async(force=True)
         if self.accounts.enabled and self.accounts.signed_in:
             self.accounts.refresh_async()
@@ -3962,8 +3998,20 @@ class TrackerApp(GameDataMixin):
             return
         self.root.after_idle(self._fit_rail)
 
+    def _apply_http_debug(self):
+        """Admin-panel switch: full HTTP logging for this account."""
+        on = self.accounts.debug_log
+        if on == httplog.is_on():
+            return
+        httplog.set_enabled(on)
+        if on:                                          # make the log visible
+            self.debug_var.set(True)
+            self._toggle_debug_panel()
+
     def _on_accounts_changed(self):
+        self._apply_http_debug()
         self._apply_email_login_visibility()
+        self._apply_page_visibility()
         self._update_account_card()
         # A locked page may have just become usable (or the other way round).
         if self.active_section in TAB_FEATURES:
