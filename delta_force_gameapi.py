@@ -49,50 +49,79 @@ def _items():
     return core.load_item_catalog()
 
 
-_parts = {}
+_names = {}
 
 
-def _part_names() -> dict:
-    """id -> name for weapons/attachments, from delta_force_parts.json next to
-    the app (optional, {"123": "Name", ...}) so names can be added without
-    touching code. The user's own copy in the app-data folder wins."""
-    if _parts:
-        return _parts
-    paths = []
+def _load_names() -> dict:
+    """Names for items, weapon slots and maps, from delta_force_names.json
+    (built by tools/build_names.py). A delta_force_parts.json in the app-data
+    folder ({"123": "Name"}) adds or overrides entries."""
+    if _names:
+        return _names
+    _names.update(items={}, slots={}, maps={})
     try:
         from delta_force_paths import resource_path, APP_DATA_DIR
-        paths = [resource_path("delta_force_parts.json"), APP_DATA_DIR / "delta_force_parts.json"]
+        base, user = resource_path("delta_force_names.json"), [
+            APP_DATA_DIR / "delta_force_parts.json"]
     except Exception:
+        return _names
+    try:
+        data = json.loads(base.read_text(encoding="utf-8"))
+        for k in ("items", "slots", "maps"):
+            _names[k].update(data.get(k) or {})
+    except (OSError, ValueError, AttributeError):
         pass
-    for path in paths:
+    for path in user:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            _parts.update({str(k): str(v) for k, v in data.items()})
+            for k, v in json.loads(path.read_text(encoding="utf-8")).items():
+                _names["items"][str(k)] = [str(v), ""] if isinstance(v, str) else v
         except (OSError, ValueError, AttributeError):
             pass
-    _parts.setdefault("_loaded", "1")
-    return _parts
+    return _names
 
 
 def item_name(prop_id) -> str:
-    name = _part_names().get(str(prop_id))
-    if name:
-        return name
+    entry = _load_names()["items"].get(str(prop_id))
+    if entry and entry[0]:
+        return entry[0]
     e = _items().get(str(prop_id))
     return (e or {}).get("name") or f"Item {prop_id}"
 
 
+def item_group(prop_id) -> str:
+    entry = _load_names()["items"].get(str(prop_id))
+    return (entry[1] if entry and len(entry) > 1 else "") or ""
+
+
+def slot_name(slot) -> str:
+    return _load_names()["slots"].get(str(slot)) or f"Slot {slot}"
+
+
+def map_name(map_id) -> str:
+    return _load_names()["maps"].get(str(map_id)) or ""
+
+
 def search_items(text: str, limit: int = 25) -> list:
-    """Catalog items whose name contains `text` -> [{id, name, grade}]."""
+    """Items whose name contains `text` -> [{id, name, grade, group}]. Covers
+    the bundled collectible catalog plus every name in delta_force_names.json
+    (attachments, gear, ammo, ...)."""
     q = (text or "").strip().lower()
     if len(q) < 2:
         return []
-    out = []
+    found = {}
     for pid, e in _items().items():
         name = (e or {}).get("name") or ""
         if q in name.lower():
-            out.append({"id": int(pid) if str(pid).isdigit() else pid,
-                        "name": name, "grade": (e or {}).get("grade")})
+            found[str(pid)] = {"id": pid, "name": name, "grade": (e or {}).get("grade"),
+                               "group": item_group(pid)}
+    for pid, entry in _load_names()["items"].items():
+        if pid not in found and q in (entry[0] or "").lower():
+            found[pid] = {"id": pid, "name": entry[0], "grade": None,
+                          "group": entry[1] if len(entry) > 1 else ""}
+    out = []
+    for r in found.values():
+        r["id"] = int(r["id"]) if str(r["id"]).isdigit() else r["id"]
+        out.append(r)
     out.sort(key=lambda r: (not r["name"].lower().startswith(q), r["name"].lower()))
     return out[:limit]
 
@@ -234,12 +263,12 @@ def _component_rows(prop: dict, depth: int = 0) -> list:
         data = c.get("prop_data") or {}
         pid = papi._i(data.get("id"))
         if pid:
-            rows.append({"slot": papi._i(c.get("slot")), "id": pid,
-                         "name": item_name(pid), "depth": depth})
+            rows.append({"slot": slot_name(c.get("slot")), "slot_no": papi._i(c.get("slot")),
+                         "id": pid, "name": item_name(pid), "depth": depth})
         if depth < 4:
             rows += _component_rows(data, depth + 1)
     if depth == 0:
-        rows.sort(key=lambda r: (r["depth"], r["slot"]))
+        rows.sort(key=lambda r: (r["depth"], r["slot_no"]))
     return rows
 
 

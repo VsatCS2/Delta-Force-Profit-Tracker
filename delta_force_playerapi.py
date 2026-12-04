@@ -516,7 +516,8 @@ def get_extras(player_id, use_cache=True) -> dict:
                          "game_mode": _i(mi.get("game_mode")),
                          "game_rule": _i(mi.get("game_rule")),
                          "map_id": _i(mi.get("map_id")),
-                         "fighting_seconds": _i(st.get("fighting_time"))}
+                         "since": _i(st.get("fighting_time")),   # unix time of the status change
+                         "raw_state": _i(st.get("state"))}
     if not (uid or prof or infos):
         out["error"] = _MESSAGES.get(_classify_failure()) or "Couldn't load extra details."
     else:

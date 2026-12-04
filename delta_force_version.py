@@ -36,7 +36,7 @@ CHANGELOG = {
     "2.2.0": [
         "New: Leaderboard page. Browse the game's official rankings (Operations rank and Peak score, extracted value, kills, Warfare score and kills, Detonation) and double-click a player to look them up",
         "New: Market page. Check live auction prices for any item (lowest, how many are listed, average) and see its cheapest listings, or browse the Exchange's reference prices",
-        "New: Weapon Codes page. Paste a weapon share code to see the weapon and every attachment",
+        "New: Weapon Codes page. Paste a weapon share code to see the weapon and every attachment, with real names. Market search now also finds attachments, gear and ammo",
         "Player Lookup: you can now search by in-game ID as well as by name",
         "Player Lookup: more stats from the same lookup, including Peak mode, Warfare (wins, MVPs, assists, vehicle kills), Raid clears, average survival time and recent form",
         "Player Lookup: a new Load more details button shows the player ID, account, fishing and Detonation levels, and whether the player is in a match right now",

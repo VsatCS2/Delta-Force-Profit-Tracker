@@ -10,6 +10,7 @@ All network work runs on a thread and comes back through msg_queue, like the
 rest of the app; the data logic itself lives in delta_force_gameapi.py.
 """
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -393,7 +394,7 @@ class GameDataMixin:
             tk.Label(body, text="No attachments on this build.", bg=c["SURFACE"],
                      fg=c["FG_MUTED"], font=("Segoe UI", 10), anchor="w").pack(fill="x")
             return
-        tree = self._gd_tree(body, [("slot", "Slot", 70, "w"), ("name", "Attachment", 360, "w")],
+        tree = self._gd_tree(body, [("slot", "Slot", 130, "w"), ("name", "Attachment", 330, "w")],
                              height=min(len(res["parts"]), 14))
         self._gd_fill(tree, [(p["slot"], ("      " * p.get("depth", 0)) + p["name"]
                               + ("" if not p["name"].startswith("Item ") else "  (name unknown)"))
@@ -518,7 +519,7 @@ class GameDataMixin:
                      font=("Segoe UI", 9), anchor="w", justify="left",
                      wraplength=700).pack(fill="x")
             return
-        cells = []
+        cells, status_note = [], ""
         if res.get("friendly_id"):
             cells.append(("PLAYER ID", res["friendly_id"]))
         prof = res.get("profile") or {}
@@ -534,17 +535,26 @@ class GameDataMixin:
             cells.append(("REGISTERED", prof["registered"][:10]))
         st = res.get("status")
         if st:
-            # The API's status only tells us online or offline (it can't
-            # separate "in the lobby" from "in a match"), so say just that.
+            # The API's status only says online or offline (it can't separate
+            # "in the lobby" from "in a match"). `since` is a unix time, not a
+            # duration: how long ago the status started.
             if st["invisible"]:
                 text = "Appearing offline"
             elif st.get("online"):
                 text = "Online"
+                where = gameapi.map_name(st["map_id"]) or GAME_MODES.get(st["game_mode"], "")
+                if where:
+                    text += f" - {where}"
+                age = int(time.time()) - st.get("since", 0)
+                if st.get("since", 0) > 1_000_000_000 and 0 <= age < 7 * 86400:
+                    text += f" (for {_hm(age)})"
                 if st["party_size"] > 1:
                     text += f", squad of {st['party_size']}"
             else:
                 text = "Offline"
             cells.append(("STATUS", text))
+            status_note = (f"Status code {st.get('raw_state')}, mode {st['game_mode']}, "
+                           f"map {st['map_id']}")
         if not cells:
             tk.Label(holder, text="Nothing more is available for this player.", bg=c["SURFACE"],
                      fg=c["FG_MUTED"], font=("Segoe UI", 9), anchor="w").pack(fill="x")
@@ -558,3 +568,6 @@ class GameDataMixin:
                      font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x")
             tk.Label(col, text=value, bg=c["SURFACE"], fg=c["FG"],
                      font=("Segoe UI Semibold", 13), anchor="w").pack(fill="x")
+        if status_note:
+            tk.Label(holder, text=status_note, bg=c["SURFACE"], fg=c["FG_MUTED"],
+                     font=("Segoe UI", 8), anchor="w").pack(fill="x")
