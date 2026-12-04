@@ -217,13 +217,29 @@ _MESSAGES = {
 }
 
 
+def _error_detail() -> str:
+    """Short technical hint for an upstream error, e.g. 'upstream 422: ...'."""
+    err, body = _gateway_error()
+    status, detail = body.get("status"), str(body.get("detail") or "")[:120]
+    if status:
+        return f"upstream {status}" + (f": {detail}" if detail else "")
+    if LAST.get("http") and LAST.get("problem"):
+        return f"{LAST.get('path', '')} {LAST['problem']}".strip()
+    return ""
+
+
 def failure_message(name: str) -> str:
     """Human-readable reason for the last failed search_player(name)."""
     reason = FAILURE.get("reason") or "not_found"
     if reason == "locked":
         _, body = _gateway_error()
         return f"Player lookup is part of {str(body.get('min_tier') or 'pro').title()}."
-    return _MESSAGES.get(reason, f'No player found for "{name}".')
+    msg = _MESSAGES.get(reason, f'No player found for "{name}".')
+    if reason == "error":
+        detail = _error_detail()
+        if detail:
+            msg += f" ({detail})"
+    return msg
 
 
 def failure_reason() -> str:
@@ -272,7 +288,7 @@ def _call(path: str, body: dict, arg=None):
             LAST.update(path=path, problem="not configured")
             return None
         LAST.update(path=path, via="proxy" if PROXY_URL else "direct",
-                    http=r.status_code, body=r.text[:300], problem=None)
+                    http=r.status_code, body=r.text[:600], problem=None)
         if r.status_code != 200:
             LAST["problem"] = f"HTTP {r.status_code}"
             return None
@@ -492,6 +508,8 @@ def get_extras(player_id, use_cache=True) -> dict:
         st = infos[0]
         mi = st.get("mode_info") or {}
         out["status"] = {"state": _i(st.get("state")),
+                         "online": bool(_i(st.get("state")) or _i(st.get("fighting_time"))
+                                        or _i(mi.get("game_mode")) or _i(mi.get("map_id"))),
                          "invisible": bool(st.get("invisible")),
                          "in_settlement": bool(st.get("in_settlement")),
                          "party_size": _i(st.get("member_num")),
@@ -620,18 +638,28 @@ def _find(name_or_id: str):
     return found
 
 
-def _find_remote(q: str):
-    body = ({"search_player_id_str": q} if q.isdigit()
-            else {"search_player_nick": q})
+def _search(body: dict):
     d = _call("/player/search", body)
-    players = (d or {}).get("player_info") or []
-    if not players and q.isdigit():
-        # Not an internal id: treat it as the friendly in-game ID ("WW UID")
-        # and convert it with /id2uid, then search by the internal id.
-        pid = to_internal_id(q)
-        if pid:
-            d = _call("/player/search", {"search_player_id": pid})
-            players = (d or {}).get("player_info") or []
+    return (d or {}).get("player_info") or []
+
+
+def _find_remote(q: str):
+    if q.isdigit():
+        # A long number (about 16+ digits) is an internal player id; a short
+        # one is more likely the friendly in-game ID. Try the likelier first,
+        # then the other, then convert with /id2uid.
+        by_str, by_int = {"search_player_id_str": q}, {"search_player_id": int(q)}
+        players = []
+        for body in ((by_int, by_str) if len(q) >= 16 else (by_str, by_int)):
+            players = _search(body)
+            if players:
+                break
+        if not players:
+            pid = to_internal_id(q)
+            if pid:
+                players = _search({"search_player_id": pid})
+    else:
+        players = _search({"search_player_nick": q})
     if not players:
         return None
     for p in players:                      # exact (case-insensitive) match wins

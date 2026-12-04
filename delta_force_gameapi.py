@@ -32,7 +32,7 @@ BOARDS = [
     (2002, "Warfare - kills"),
     (2003, "Warfare - capture points"),
     (2004, "Warfare - rescue points"),
-    (5001, "Blast - score"),
+    (5001, "Detonation - score"),
 ]
 BOARD_NAMES = dict(BOARDS)
 
@@ -49,7 +49,35 @@ def _items():
     return core.load_item_catalog()
 
 
+_parts = {}
+
+
+def _part_names() -> dict:
+    """id -> name for weapons/attachments, from delta_force_parts.json next to
+    the app (optional, {"123": "Name", ...}) so names can be added without
+    touching code. The user's own copy in the app-data folder wins."""
+    if _parts:
+        return _parts
+    paths = []
+    try:
+        from delta_force_paths import resource_path, APP_DATA_DIR
+        paths = [resource_path("delta_force_parts.json"), APP_DATA_DIR / "delta_force_parts.json"]
+    except Exception:
+        pass
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            _parts.update({str(k): str(v) for k, v in data.items()})
+        except (OSError, ValueError, AttributeError):
+            pass
+    _parts.setdefault("_loaded", "1")
+    return _parts
+
+
 def item_name(prop_id) -> str:
+    name = _part_names().get(str(prop_id))
+    if name:
+        return name
     e = _items().get(str(prop_id))
     return (e or {}).get("name") or f"Item {prop_id}"
 
@@ -70,6 +98,18 @@ def search_items(text: str, limit: int = 25) -> list:
 
 
 # ------------------------------------------------------------------ leaderboard
+def level_label(board: int) -> str:
+    return "Ops Lv" if 1000 < board < 2000 else "Warfare Lv" if 2000 < board < 3000 else "Level"
+
+
+def _level(item: dict, board: int) -> int:
+    """Operations boards show the Operations level (season_level, max 60);
+    Warfare boards show the Warfare level (level, max 50)."""
+    if 1000 < board < 2000:
+        return papi._i(item.get("season_level"))
+    return papi._i(item.get("level"))
+
+
 def _row(item: dict, rank: int, board: int) -> dict:
     ex = item.get("ex_data") or {}
     score = item.get("score")
@@ -79,7 +119,7 @@ def _row(item: dict, rank: int, board: int) -> dict:
             "name": item.get("nick_name") or item.get("nick") or "(hidden)",
             "player_id": papi._i(item.get("player_id")),
             "score": papi._i(score),
-            "level": papi._i(item.get("level") or item.get("season_level")),
+            "level": _level(item, board),
             "hidden": bool(item.get("is_privacy"))}
 
 
@@ -185,15 +225,33 @@ def exchange(start: int = 0, count: int = 40) -> dict:
 
 
 # ---------------------------------------------------------------------- weapons
-def _component_rows(prop: dict) -> list:
+def _component_rows(prop: dict, depth: int = 0) -> list:
+    """Every attachment on a weapon. Attachments can carry their own
+    attachments (a scope with a mount, a magazine with ammo...), so this
+    walks the whole tree; `depth` indents the nested ones."""
     rows = []
     for c in prop.get("components") or []:
         data = c.get("prop_data") or {}
         pid = papi._i(data.get("id"))
         if pid:
             rows.append({"slot": papi._i(c.get("slot")), "id": pid,
-                         "name": item_name(pid)})
-    rows.sort(key=lambda r: r["slot"])
+                         "name": item_name(pid), "depth": depth})
+        if depth < 4:
+            rows += _component_rows(data, depth + 1)
+    if depth == 0:
+        rows.sort(key=lambda r: (r["depth"], r["slot"]))
+    return rows
+
+
+def _extra_weapon_rows(prop: dict) -> list:
+    """Ammo, skin and charm, which are stored beside the attachment list."""
+    w = prop.get("weapon") or {}
+    rows = []
+    bullets = papi._i((w.get("load_bullets") or {}).get("id"))
+    for label, pid in (("Ammo", bullets), ("Skin", papi._i(w.get("skin_id"))),
+                       ("Charm", papi._i(w.get("pendant_id")))):
+        if pid:
+            rows.append({"slot": label, "id": pid, "name": item_name(pid), "depth": 0})
     return rows
 
 
@@ -213,7 +271,8 @@ def weapon_from_code(code: str) -> dict:
     if not pid:
         return {"error": "That code wasn't recognised."}
     return {"weapon": item_name(pid), "weapon_id": pid,
-            "style": d.get("style_label") or "", "parts": _component_rows(prop),
+            "style": d.get("style_label") or "",
+            "parts": _component_rows(prop) + _extra_weapon_rows(prop),
             "raw": prop}
 
 

@@ -18,7 +18,7 @@ import delta_force_playerapi as papi
 from delta_force_widgets import Card, bind_mousewheel_to_canvas
 
 GAME_MODES = {1: "Operations", 2: "Warfare", 3: "Safehouse", 5: "Black Hawk Down",
-              6: "Blast", 8: "Carbin", 9: "Casual"}
+              6: "Detonation", 8: "Carbin", 9: "Casual"}
 
 
 def _n(v) -> str:
@@ -173,7 +173,7 @@ class GameDataMixin:
         for w in body.winfo_children():
             w.destroy()
         tree = self._gd_tree(body, [("rank", "#", 60, "w"), ("name", "Player", 260, "w"),
-                                    ("score", "Score", 120, "e"), ("level", "Level", 70, "e")],
+                                    ("score", "Score", 120, "e"), ("level", gameapi.level_label(self._lb_board_id()), 90, "e")],
                              height=min(len(res["rows"]), 20))
         self._lb_rows = {}
         for i, r in enumerate(res["rows"]):
@@ -368,6 +368,11 @@ class GameDataMixin:
         self._gd_note("_wc_card", "Decoding...")
         self._gd_run(lambda: gameapi.weapon_from_code(code), self._wc_done)
 
+    def _wc_copy_raw(self):
+        import json
+        self.root.clipboard_clear()
+        self.root.clipboard_append(json.dumps(self._wc_raw, indent=1)[:60000])
+
     def _wc_done(self, res):
         if not hasattr(self, "_wc_card"):
             return
@@ -390,8 +395,12 @@ class GameDataMixin:
             return
         tree = self._gd_tree(body, [("slot", "Slot", 70, "w"), ("name", "Attachment", 360, "w")],
                              height=min(len(res["parts"]), 14))
-        self._gd_fill(tree, [(p["slot"], p["name"]) for p in res["parts"]])
+        self._gd_fill(tree, [(p["slot"], ("      " * p.get("depth", 0)) + p["name"]
+                              + ("" if not p["name"].startswith("Item ") else "  (name unknown)"))
+                             for p in res["parts"]])
         tree.pack(fill="x")
+        self._wc_raw = res.get("raw") or {}
+        self._pill_button(body, "Copy raw data", self._wc_copy_raw).pack(anchor="w", pady=(12, 0))
 
     # ===================================================== lookup extensions
     def _build_lookup_extras(self, body, result):
@@ -461,8 +470,8 @@ class GameDataMixin:
         a = extra.get("account") or {}
         section("ACCOUNT", [
             ("PLATFORM", a.get("platform")),
-            ("BLAST SCORE (PC)", _n(a["blast_pc_score"]) if a.get("blast_pc_score") else None),
-            ("BLAST SCORE (MOBILE)", _n(a["blast_mobile_score"]) if a.get("blast_mobile_score") else None),
+            ("DETONATION SCORE (PC)", _n(a["blast_pc_score"]) if a.get("blast_pc_score") else None),
+            ("DETONATION SCORE (MOBILE)", _n(a["blast_mobile_score"]) if a.get("blast_mobile_score") else None),
             ("LAST LOGIN", (a.get("last_login") or "")[:10] or None),
         ])
 
@@ -511,29 +520,30 @@ class GameDataMixin:
             return
         cells = []
         if res.get("friendly_id"):
-            cells.append(("IN-GAME ID", res["friendly_id"]))
+            cells.append(("PLAYER ID", res["friendly_id"]))
         prof = res.get("profile") or {}
         if prof.get("account_level"):
             cells.append(("ACCOUNT LEVEL", _n(prof["account_level"])))
         if prof.get("fishing_level"):
             cells.append(("FISHING LEVEL", _n(prof["fishing_level"])))
         if prof.get("blast_level"):
-            cells.append(("BLAST LEVEL", _n(prof["blast_level"])))
+            cells.append(("DETONATION LEVEL", _n(prof["blast_level"])))
         if prof.get("praised"):
             cells.append(("PRAISES", _n(prof["praised"])))
         if prof.get("registered"):
             cells.append(("REGISTERED", prof["registered"][:10]))
         st = res.get("status")
         if st:
+            # The API's status only tells us online or offline (it can't
+            # separate "in the lobby" from "in a match"), so say just that.
             if st["invisible"]:
                 text = "Appearing offline"
-            elif st["fighting_seconds"] or st["map_id"]:
-                mode = GAME_MODES.get(st["game_mode"], "a match")
-                text = f"In {mode}" + (f" ({_hm(st['fighting_seconds'])})" if st["fighting_seconds"] else "")
+            elif st.get("online"):
+                text = "Online"
                 if st["party_size"] > 1:
                     text += f", squad of {st['party_size']}"
             else:
-                text = "Not in a match"
+                text = "Offline"
             cells.append(("STATUS", text))
         if not cells:
             tk.Label(holder, text="Nothing more is available for this player.", bg=c["SURFACE"],
