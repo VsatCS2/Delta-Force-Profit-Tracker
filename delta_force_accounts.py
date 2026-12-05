@@ -188,6 +188,7 @@ class Accounts:
         self._session = None         # {access_token, refresh_token, expires_at, user}
         self._ent = None             # last /v1/me answer
         self._ent_at = 0
+        self._ent_live = False       # True only once /v1/me answered in THIS run (a saved copy can be stale)
         self._banned = ""            # ban message if the server said so
         self._flags, self._flags_at = {}, 0
         self._load_session()
@@ -245,6 +246,7 @@ class Accounts:
     def _clear_session(self):
         self._session = None
         self._ent, self._ent_at, self._banned = None, 0, ""
+        self._ent_live = False
         for f in (self._session_file, self._ent_file):
             try:
                 f.unlink()
@@ -444,6 +446,7 @@ class Accounts:
             with self._lock:
                 changed = self._ent != r.json() or self._banned
                 self._ent, self._ent_at, self._banned = r.json(), self.clock(), ""
+                self._ent_live = True
                 self._save_entitlements()
             if changed:
                 self._changed()
@@ -468,7 +471,7 @@ class Accounts:
     def debug_log(self):
         """True when the admin panel has switched on full HTTP logging for
         this account."""
-        return bool(self.signed_in and (self._ent or {}).get("debug_log"))
+        return bool(self.signed_in and self._ent_live and (self._ent or {}).get("debug_log"))
 
     def usage(self, feature):
         f = ((self._ent or {}).get("features") or {}).get(feature) or {}

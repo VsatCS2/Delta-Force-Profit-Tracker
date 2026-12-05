@@ -805,7 +805,10 @@ class TrackerApp(GameDataMixin):
 
         settings = _load_settings()
         self.rpc_var = tk.BooleanVar(value=settings.get("discord_rpc", False))
-        self.debug_var = tk.BooleanVar(value=core.is_debug())
+        # The panel follows what the person last chose (it used to start from a
+        # variable that was never saved, and the admin switch re-opened it every launch).
+        self.debug_var = tk.BooleanVar(value=bool(settings.get("show_debug_log", False)))
+        core.set_debug(self.debug_var.get())
 
         self._apply_email_login_visibility()
         self.rail.bind("<Configure>",
@@ -4001,10 +4004,16 @@ class TrackerApp(GameDataMixin):
     def _apply_http_debug(self):
         """Admin-panel switch: full HTTP logging for this account."""
         on = self.accounts.debug_log
+        live = bool(getattr(self.accounts, "_ent_live", False))
+        first = not getattr(self, "_http_debug_seen", False)
+        if live:                      # only the server's answer counts as "seen"
+            self._http_debug_seen = True
         if on == httplog.is_on():
             return
         httplog.set_enabled(on)
-        if on:                                          # make the log visible
+        # Opening the panel is only for a switch flipped while the app is running;
+        # at launch the panel keeps whatever the person chose last time.
+        if on and not first:
             self.debug_var.set(True)
             self._toggle_debug_panel()
 
@@ -4696,6 +4705,7 @@ class TrackerApp(GameDataMixin):
 
     def _toggle_debug_panel(self):
         core.set_debug(self.debug_var.get())
+        _save_settings({"show_debug_log": bool(self.debug_var.get())})
         if self.debug_var.get():
             self.debug_frame.pack(side="bottom", fill="x")
         else:
