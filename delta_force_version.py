@@ -17,7 +17,7 @@ version is older than the current one - keep each line short, plain,
 and user-facing (not a commit log).
 """
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 
 
 def version_tuple(v: str):
@@ -33,6 +33,9 @@ def version_tuple(v: str):
 
 
 CHANGELOG = {
+    "2.2.1": [
+        "Fixed: Player Lookup by in-game ID now works. Entering a player's in-game ID (UID) resolves to the right profile and returns their stats instead of \"player not found\", in the app and on the website",
+    ],
     "2.2.0": [
         "New: Leaderboard page. Browse the game's official rankings (Operations rank and Peak score, extracted value, kills, Warfare score and kills, Detonation) and double-click a player to look them up",
         "New: Market page. Check live auction prices for any item (lowest, how many are listed, average) and see its cheapest listings, or browse the Exchange's reference prices",
