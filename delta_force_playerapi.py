@@ -462,31 +462,36 @@ PLATFORMS = {100: "iOS", 101: "Android", 102: "PC", 103: "Web", 104: "Linux",
 
 
 # ------------------------------------------------- id converters, extra calls
-def to_internal_id(friendly) -> int:
-    """Friendly in-game ID ("WW UID") -> internal player id, 0 if unknown."""
-    d = _call("/id2uid", {}, arg=str(friendly).strip())
-    return _i((d or {}).get("uid"))
+def to_searchable_id(uid) -> str:
+    """User-facing "WW UID" -> the internal player id that /player/search
+    accepts (via search_player_id_str). /uid2id returns {"id": ...}.
 
-
-def friendly_id(player_id) -> str:
-    """Internal player id -> the friendly in-game ID, "" if unknown."""
-    d = _call("/uid2id", {}, arg=str(player_id).strip())
+    Do NOT use /id2uid here: it returns a region-prefixed uid that
+    /player/search rejects."""
+    d = _call("/uid2id", {}, arg=str(uid).strip())
     return str((d or {}).get("id") or "")
+
+
+def to_friendly_uid(player_id) -> str:
+    """Internal player id -> the user-facing "WW UID" the player shares (the
+    number you would type to look them up). /id2uid returns {"uid": ...}."""
+    d = _call("/id2uid", {}, arg=str(player_id).strip())
+    return str((d or {}).get("uid") or "")
 
 
 _extras_cache = {}
 
 
 def get_extras(player_id, use_cache=True) -> dict:
-    """On-demand extra details (4 requests, so only when the user asks):
-    friendly ID, account profile, live status. Never raises; always returns a
+    """On-demand extra details (3 requests, so only when the user asks):
+    friendly UID, account profile, live status. Never raises; always returns a
     dict, with "error" set when nothing could be loaded."""
     pid = _i(player_id)
     hit = _extras_cache.get(pid)
     if use_cache and hit and time.time() - hit[0] < _CACHE_TTL:
         return hit[1]
     with ThreadPoolExecutor(max_workers=3) as pool:
-        f_id = pool.submit(friendly_id, pid)
+        f_id = pool.submit(to_friendly_uid, pid)
         f_prof = pool.submit(_call, "/player/get/profile",
                              {"player_id": pid, "client_flag": 0})
         f_stat = pool.submit(_call, "/player/get/status", {"player_id": [pid]})
@@ -646,19 +651,20 @@ def _search(body: dict):
 
 def _find_remote(q: str):
     if q.isdigit():
-        # A long number (about 16+ digits) is an internal player id; a short
-        # one is more likely the friendly in-game ID. Try the likelier first,
-        # then the other, then convert with /id2uid.
-        by_str, by_int = {"search_player_id_str": q}, {"search_player_id": int(q)}
+        # A numeric input is the player's "WW UID". /player/search needs the
+        # searchable player id, which /uid2id returns as {"id": ...}. (Do NOT
+        # use /id2uid here: it returns a region-prefixed uid that /player/search
+        # does not accept.)
         players = []
-        for body in ((by_int, by_str) if len(q) >= 16 else (by_str, by_int)):
-            players = _search(body)
-            if players:
-                break
+        sid = to_searchable_id(q)
+        if sid:
+            players = _search({"search_player_id_str": sid})
         if not players:
-            pid = to_internal_id(q)
-            if pid:
-                players = _search({"search_player_id": pid})
+            # The input may already be the searchable player id.
+            for body in ({"search_player_id_str": q}, {"search_player_id": int(q)}):
+                players = _search(body)
+                if players:
+                    break
     else:
         players = _search({"search_player_nick": q})
     if not players:
